@@ -112,6 +112,8 @@ def rsa_verify(pub: tuple[int, int], message: bytes, signature: bytes) -> bool:
         sig_int = _bytes_to_int(signature)
         h_int = pow(sig_int, e, n)
         expected = _bytes_to_int(hashlib.sha256(message).digest())
+        # Apply modular reduction to expected hash since RSA inherently reduces mod n
+        expected = expected % n
         return h_int == expected
     except Exception:
         return False
@@ -261,6 +263,8 @@ def tcp_dh_handshake_client(
     _send_framed(conn, handshake_json.encode('utf-8'))
 
     bob_data = _recv_framed(conn)
+    if not bob_data:
+        raise RuntimeError("Server sent empty response (connection closed)")
     bob_msg = json.loads(bob_data.decode('utf-8'))
 
     # verify server signature if peer key provided
@@ -338,6 +342,9 @@ def udp_dh_handshake_client(
     peer_rsa_pub: Optional[tuple[int, int]] = None
 ) -> str:
     """Client-side DH handshake for UDP with optional RSA signature"""
+    # Connect the UDP socket to establish proper bidirectional communication
+    sock.connect(server_addr)
+    
     alice = DiffieHellman(bits=bits)
     alice_pub = alice.generate_keys()
 
@@ -352,10 +359,10 @@ def udp_dh_handshake_client(
         handshake_msg["sig"] = base64.b64encode(sig).decode("utf-8")
 
     handshake_json = json.dumps(handshake_msg)
-    sock.sendto(handshake_json.encode('utf-8'), server_addr)
+    sock.send(handshake_json.encode('utf-8'))
 
     sock.settimeout(5.0)
-    bob_data, _ = sock.recvfrom(65535)
+    bob_data = sock.recv(65535)
     bob_msg = json.loads(bob_data.decode('utf-8'))
 
     if peer_rsa_pub:
@@ -566,15 +573,15 @@ def run_udp_client(host: str, port: int, message: str,
 
         cipher = des_cbc_encrypt(message.encode('utf-8'), key)
         token = base64.b64encode(cipher)
-        s.sendto(token, (host, port))
+        s.send(token)
         print(f"[UDP CLIENT] SENT to {(host, port)}: {message!r}")
 
         s.settimeout(3.0)
         try:
-            data, addr = s.recvfrom(65535)
+            data = s.recv(65535)
             reply_iv_ct = base64.b64decode(data)
             msg = des_cbc_decrypt(reply_iv_ct, key).decode('utf-8')
-            print(f"[UDP CLIENT] RECV REPLY from {addr}: {msg!r}")
+            print(f"[UDP CLIENT] RECV REPLY from {(host, port)}: {msg!r}")
         except socket.timeout:
             print("[UDP CLIENT] no reply (timeout)")
         except Exception as e:
